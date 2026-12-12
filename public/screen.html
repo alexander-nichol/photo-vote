@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Vote Screen</title>
+<style>
+:root { --bg:#f6f7f9; --card:#fff; --ink:#15181d; --muted:#667085; --line:#e3e6eb; --accent:#2b5fd9; --gold:#f5a524; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b21; --ink:#eef0f3; --muted:#98a2b3; --line:#2a2f38; --accent:#6c93f5; } }
+* { box-sizing:border-box; }
+html, body { height:100%; overflow:hidden; }
+body { margin:0; background:var(--bg); color:var(--ink); font:18px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; display:flex; }
+aside { width:min(30vw, 320px); flex:none; border-right:1px solid var(--line); padding:20px; display:flex; flex-direction:column; align-items:center; gap:12px; text-align:center; }
+h1 { font-size:28px; margin:0; }
+.sub { color:var(--muted); font-size:17px; }
+#qr { background:#fff; padding:12px; border-radius:14px; line-height:0; }
+#qr img, #qr canvas { width:100% !important; height:auto !important; }
+#qrwrap { width:100%; max-width:260px; }
+.count { font-size:20px; font-weight:700; }
+.top { width:100%; text-align:left; margin-top:6px; }
+.top h2 { font-size:15px; color:var(--muted); margin:0 0 6px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+.lb { display:flex; gap:10px; padding:5px 0; align-items:center; border-bottom:1px solid var(--line); }
+.lb .n { font-weight:700; color:var(--muted); width:18px; }
+.lb .t { flex:1; overflow-wrap:anywhere; font-size:16px; }
+.lb .v { font-weight:700; color:var(--accent); }
+#grid { flex:1; min-width:0; padding:14px; display:grid; gap:12px; }
+.card { position:relative; min-height:0; min-width:0; display:flex; flex-direction:column; background:var(--card); border:2px solid var(--line); border-radius:12px; overflow:hidden; }
+.card .im { flex:1; min-height:0; background:#000 center/cover no-repeat; }
+.card .r { flex:none; display:flex; justify-content:space-between; gap:8px; padding:6px 10px; align-items:baseline; }
+.card .t { font-weight:600; overflow-wrap:anywhere; line-height:1.15; }
+.card .v { font-weight:700; color:var(--accent); white-space:nowrap; }
+.card.new { border-color:var(--gold); animation:pulse 1s ease-in-out infinite alternate; }
+.card .badge { position:absolute; top:8px; left:8px; background:var(--gold); color:#1b1300; font-weight:800; font-size:15px; padding:3px 10px; border-radius:999px; display:none; }
+.card.new .badge { display:block; }
+@keyframes pulse { from { box-shadow:0 0 0 0 rgba(245,165,36,.0); } to { box-shadow:0 0 0 8px rgba(245,165,36,.45); } }
+@media (prefers-reduced-motion: reduce) { .card.new { animation:none; } }
+.empty { grid-column:1/-1; align-self:center; text-align:center; color:var(--muted); font-size:24px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Photo Vote</h1>
+  <div class="sub">Scan to add your photo and vote</div>
+  <div id="qrwrap"><div id="qr"></div></div>
+  <div class="count" id="count"></div>
+  <div class="top"><h2>Top voted</h2><div id="lb"></div></div>
+</aside>
+<div id="grid"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+try { new QRCode($('qr'), { text: location.origin + '/', width: 400, height: 400, correctLevel: QRCode.CorrectLevel.M }); }
+catch (e) { $('qr').textContent = location.origin; }
+
+const CAPTION = 44;            // px reserved for the title row
+const seen = new Map();        // id -> time first seen (ms)
+let first = true, photos = [];
+
+function bestCols(n, W, H) {
+  let best = 1, bestSize = 0;
+  for (let c = 1; c <= n; c++) {
+    const r = Math.ceil(n / c);
+    const tw = W / c, th = H / r;
+    const size = Math.min(tw, (th - CAPTION) * 4 / 3);   // image width achievable
+    if (size > bestSize) { bestSize = size; best = c; }
+  }
+  return best;
+}
+
+function render() {
+  const now = Date.now();
+  photos.forEach(p => { if (!seen.has(p.id)) seen.set(p.id, first ? 0 : now); });
+  first = false;
+
+  const g = $('grid');
+  const n = photos.length;
+  $('count').textContent = n + (n === 1 ? ' photo' : ' photos') + ' so far';
+
+  const top = [...photos].sort((a, b) => b.votes - a.votes || a.ts - b.ts).slice(0, 3);
+  $('lb').innerHTML = '';
+  top.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'lb';
+    d.innerHTML = '<span class="n"></span><span class="t"></span><span class="v"></span>';
+    d.children[0].textContent = i + 1; d.children[1].textContent = p.title; d.children[2].textContent = p.votes;
+    $('lb').append(d);
+  });
+
+  g.innerHTML = '';
+  if (!n) {
+    g.style.gridTemplateColumns = '1fr'; g.style.gridTemplateRows = '1fr';
+    g.innerHTML = '<div class="empty">Scan the QR code to add the first photo.</div>';
+    return;
+  }
+  const cs = getComputedStyle(g);
+  const W = g.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const H = g.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+  const cols = bestCols(n, W, H), rows = Math.ceil(n / cols);
+  g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  g.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
+
+  [...photos].sort((a, b) => a.ts - b.ts).forEach(p => {
+    const c = document.createElement('div');
+    const isNew = seen.get(p.id) && now - seen.get(p.id) < 10000;
+    c.className = 'card' + (isNew ? ' new' : '');
+    c.innerHTML = '<div class="im"></div><span class="badge">NEW</span><div class="r"><div class="t"></div><div class="v"></div></div>';
+    c.querySelector('.im').style.backgroundImage = `url(/photos/${p.id}.jpg)`;
+    c.querySelector('.t').textContent = p.title;
+    c.querySelector('.v').textContent = '★ ' + p.votes;
+    g.append(c);
+  });
+}
+
+async function load() {
+  try { photos = await (await fetch('/api/photos')).json(); render(); } catch (e) { /* retry */ }
+}
+window.addEventListener('resize', render);
+load(); setInterval(load, 3000);
+</script>
+</body>
+</html>
