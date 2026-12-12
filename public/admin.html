@@ -95,7 +95,7 @@ function render(d) {
       btn.onclick = () => link(p.personId, sel.value, btn);
       ctl.append(sel, document.createTextNode(' '), btn);
     } else ctl.append(el('span', 'm', '-'));
-    tr.append(el('td', '', p.name), st, el('td', '', p.entry || '-'), el('td', '', String(p.votesCast)), ctl);
+    tr.append(el('td', '', p.name), st, el('td', '', p.entry || '-'), el('td', '', p.votesCast + ' of 3'), ctl);
     tb.append(tr);
   });
 }

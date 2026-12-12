@@ -32,6 +32,7 @@ button:disabled { opacity:.5; }
 #msg.err { color:#d92d20; }
 .stats { display:flex; justify-content:space-between; gap:12px; margin:4px 0 12px; font-weight:700; color:var(--green); flex-wrap:wrap; }
 @media (prefers-color-scheme: dark) { .stats { color:var(--gold); } }
+.left { display:none; margin:0 0 12px; padding:8px 12px; border-radius:999px; background:var(--on); color:var(--red); font-weight:700; text-align:center; border:1px solid var(--red); }
 #list { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
 .entry { background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden; display:flex; flex-direction:column; }
 .entry .im { display:block; width:100%; aspect-ratio:1/1; object-fit:cover; cursor:zoom-in; background:#00000010; }
@@ -83,6 +84,7 @@ button:disabled { opacity:.5; }
   </div>
 
   <div class="stats"><span id="count"></span><span id="votes"></span></div>
+  <div id="left" class="left"></div>
   <div id="list"></div>
 </main>
 
@@ -100,6 +102,7 @@ const token = getToken();
 let photos = [], totalVotes = 0, status = 'unknown', sig = '', blob = null;
 let picking = false, pickedId = null;
 let named = false, myName = '', nameDraft = '', gateErr = '';
+let votesLeft = 3, maxVotes = 3;
 const $ = id => document.getElementById(id);
 
 // snow in the header
@@ -160,8 +163,8 @@ $('send').addEventListener('click', async () => {
 
 async function vote(id) {
   const r = await fetch('/api/vote', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, token }) });
-  if (!r.ok) { const j = await r.json().catch(() => ({})); setMsg(j.error || 'Vote failed', true); }
-  load();
+  if (!r.ok) { const j = await r.json().catch(() => ({})); alert(j.error || 'Vote failed'); }
+  sig = ''; load();
 }
 
 function openBox(p) {
@@ -251,6 +254,10 @@ function renderGate() {
 function render() {
   const typing = !named && document.activeElement && document.activeElement.id === 'nameIn';
   if (!typing) renderGate();                       // never wipe a name someone is typing
+  const canVoteAtAll = named && status !== 'unknown';
+  $('left').style.display = canVoteAtAll ? 'block' : 'none';
+  $('left').textContent = votesLeft === 0 ? 'You have used all ' + maxVotes + ' of your votes. Tap a vote to take it back.'
+    : 'You have ' + votesLeft + ' of ' + maxVotes + ' votes left';
   $('addbox').style.opacity = named ? '' : '.45';
   $('addbox').style.pointerEvents = named ? '' : 'none';
   $('count').textContent = photos.length + (photos.length === 1 ? ' entry' : ' entries');
@@ -270,6 +277,7 @@ function render() {
     else if (p.partner) { b.textContent = 'Your entry too'; b.disabled = true; }
     else if (!named) { b.textContent = 'Enter your name above'; b.disabled = true; }
     else if (status === 'unknown') { b.textContent = 'Choose above to vote'; b.disabled = true; }
+    else if (!p.voted && votesLeft === 0) { b.textContent = 'No votes left'; b.disabled = true; }
     else b.textContent = p.voted ? '★ You voted' : '☆ Vote';
     b.addEventListener('click', () => vote(p.id));
     a.append(b); d.append(img, t, a); $('list').append(d);
@@ -282,7 +290,7 @@ async function load() {
     const j = await (await fetch('/api/photos?token=' + encodeURIComponent(token))).json();
     const s = JSON.stringify(j);
     if (s === sig) return;                 // nothing changed: leave the page alone (keeps scroll position)
-    sig = s; photos = j.photos; totalVotes = j.totalVotes; status = j.status; named = j.named; myName = j.name || ''; render();
+    sig = s; photos = j.photos; totalVotes = j.totalVotes; status = j.status; named = j.named; myName = j.name || ''; votesLeft = j.votesLeft; maxVotes = j.maxVotes; render();
   } catch (e) { /* retry on next poll */ }
 }
 load(); setInterval(load, 5000);
