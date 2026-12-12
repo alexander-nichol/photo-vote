@@ -50,15 +50,24 @@ function isAdmin(req) {
   return local && !proxied;
 }
 
+// Public view is anonymous: per-photo vote counts are NEVER sent to the public.
+// Only the overall number of votes cast is shared.
 function view(token) {
-  return db.photos.map(p => ({
-    id: p.id,
-    title: p.title,
-    ts: p.ts,
-    votes: p.votes.length,
-    voted: !!token && p.votes.includes(token),
-    mine: !!token && p.owner === token,
-  }));
+  return {
+    photos: db.photos.map(p => ({
+      id: p.id,
+      title: p.title,
+      ts: p.ts,
+      voted: !!token && p.votes.includes(token),
+      mine: !!token && p.owner === token,
+    })),
+    totalVotes: db.photos.reduce((n, p) => n + p.votes.length, 0),
+  };
+}
+
+// Admin view includes per-photo counts.
+function adminView() {
+  return db.photos.map(p => ({ id: p.id, title: p.title, ts: p.ts, votes: p.votes.length }));
 }
 
 function readBody(req, limit) {
@@ -173,7 +182,7 @@ const server = http.createServer(async (req, res) => {
       const i = photo.votes.indexOf(body.token);
       if (i >= 0) photo.votes.splice(i, 1); else photo.votes.push(body.token);
       save();
-      return send(res, 200, { ok: true, votes: photo.votes.length, voted: i < 0 });
+      return send(res, 200, { ok: true, voted: i < 0 });
     }
 
     if (p.startsWith('/api/admin/')) {
@@ -186,6 +195,9 @@ const server = http.createServer(async (req, res) => {
         try { fs.unlinkSync(path.join(PHOTOS, id + '.jpg')); } catch (e) { /* already gone */ }
         save();
         return send(res, 200, { ok: true });
+      }
+      if (req.method === 'GET' && p === '/api/admin/photos') {
+        return send(res, 200, adminView());
       }
       if (req.method === 'GET' && p === '/api/admin/export.zip') {
         const z = exportZip();
