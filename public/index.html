@@ -41,6 +41,19 @@ button:disabled { opacity:.5; }
 .vote.on { background:var(--red); color:var(--red-ink); }
 .vote:disabled { opacity:.6; border-color:var(--line); color:var(--muted); }
 .empty { grid-column:1/-1; text-align:center; color:var(--muted); padding:30px 0; }
+#gate h2 { margin:0 0 4px; font-size:18px; font-family:Georgia,serif; color:var(--red); }
+#gate p { margin:0 0 10px; color:var(--muted); font-size:14px; }
+#gate .opt { display:block; width:100%; text-align:left; margin-top:8px; background:var(--card); color:var(--ink); border:2px solid var(--red); font-weight:700; }
+#gate .opt small { display:block; font-weight:400; color:var(--muted); }
+#gate .ok { color:var(--green); font-weight:600; margin:0; font-size:15px; }
+@media (prefers-color-scheme: dark) { #gate .ok { color:var(--gold); } }
+#gate .gerr { color:#d92d20; font-weight:600; font-size:14px; margin:8px 0 0; }
+#gate .link { background:none; color:var(--red); padding:6px 0 0; font-weight:600; font-size:14px; text-decoration:underline; }
+.pick-list { display:grid; gap:8px; margin:8px 0; }
+.pick-item { display:flex; align-items:center; gap:10px; padding:8px; border:2px solid var(--line); border-radius:10px; cursor:pointer; }
+.pick-item.sel { border-color:var(--red); background:var(--on); }
+.pick-item img { width:48px; height:48px; object-fit:cover; border-radius:8px; }
+.pick-item span { overflow-wrap:anywhere; font-weight:600; }
 #lightbox { position:fixed; inset:0; background:rgba(8,20,13,.92); display:none; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:16px; z-index:10; cursor:zoom-out; }
 #lightbox.open { display:flex; }
 #lightbox img { max-width:100%; max-height:80vh; object-fit:contain; border-radius:10px; }
@@ -56,7 +69,9 @@ button:disabled { opacity:.5; }
   <p>Snap your cookies, name them, and vote for your favorites.</p>
 </header>
 <main>
-  <div class="box">
+  <div class="box" id="gate"></div>
+
+  <div class="box" id="addbox">
     <label class="pick" id="pick">
       <span id="picktxt">Tap to take or choose a photo</span>
       <input type="file" id="file" accept="image/*">
@@ -82,7 +97,9 @@ function getToken() {
   } catch (e) { return window.__t || (window.__t = String(Math.random()).slice(2) + Date.now()); }
 }
 const token = getToken();
-let photos = [], totalVotes = 0, sig = '', blob = null;
+let photos = [], totalVotes = 0, status = 'unknown', sig = '', blob = null;
+let picking = false, pickedId = null;
+let named = false, myName = '', nameDraft = '', gateErr = '';
 const $ = id => document.getElementById(id);
 
 // snow in the header
@@ -157,7 +174,85 @@ function openBox(p) {
 $('lightbox').addEventListener('click', () => $('lightbox').classList.remove('open'));
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('lightbox').classList.remove('open'); });
 
+async function setStatus(body) {
+  const r = await fetch('/api/status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, ...body }) });
+  const j = await r.json().catch(() => ({}));
+  gateErr = r.ok ? '' : (j.error || 'Could not save that. Try again.');
+  picking = false; pickedId = null; sig = ''; load();
+}
+
+async function saveName() {
+  const name = nameDraft.trim();
+  if (!name) return;
+  const r = await fetch('/api/name', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, name }) });
+  const j = await r.json().catch(() => ({}));
+  gateErr = r.ok ? '' : (j.error || 'Could not save your name. Try again.');
+  sig = ''; load();
+}
+
+function renderGate() {
+  const g = $('gate'); g.innerHTML = '';
+  const mkBtn = (cls, html, fn) => { const b = document.createElement('button'); b.className = cls; b.innerHTML = html; b.addEventListener('click', fn); return b; };
+  const h = (tag, txt, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = txt; return e; };
+  const partnerOf = photos.find(p => p.partner);
+  const err = () => { if (gateErr) g.append(h('p', gateErr, 'gerr')); };
+
+  if (!named) {
+    g.append(h('h2', 'Welcome! What’s your name?'));
+    g.append(h('p', 'Only the host can see your name. Votes and entries stay anonymous to everyone else.'));
+    const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'nameIn'; inp.placeholder = 'Your name';
+    inp.maxLength = 80; inp.autocomplete = 'name'; inp.value = nameDraft;
+    const go = mkBtn('opt', 'Continue', saveName); go.disabled = !nameDraft.trim();
+    inp.addEventListener('input', () => { nameDraft = inp.value; go.disabled = !nameDraft.trim(); });
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter' && nameDraft.trim()) saveName(); });
+    g.append(inp, go); err(); return;
+  }
+
+  if (status === 'owner') { g.append(h('p', 'Thanks, ' + myName + '. You entered cookies, so you can vote on everyone else’s entries.', 'ok')); return; }
+  if (status === 'partner') {
+    g.append(h('p', 'Thanks, ' + myName + '. You’re part of “' + (partnerOf ? partnerOf.title : 'an entry') + '”, so you can vote on every other entry.', 'ok')); return;
+  }
+
+  const picker = () => {
+    const others = photos.filter(p => !p.mine);
+    g.append(h('p', others.length ? 'Pick the entry you are part of. This can’t be changed afterward.' : 'No entries yet. Once your partner has added theirs, come back and pick it here.'));
+    const list = document.createElement('div'); list.className = 'pick-list';
+    others.sort((a, b) => b.ts - a.ts).forEach(p => {
+      const it = document.createElement('div'); it.className = 'pick-item' + (pickedId === p.id ? ' sel' : '');
+      const im = document.createElement('img'); im.src = '/photos/' + p.id + '.jpg'; im.alt = '';
+      it.append(im, h('span', p.title));
+      it.addEventListener('click', () => { pickedId = p.id; renderGate(); });
+      list.append(it);
+    });
+    g.append(list);
+    const c = mkBtn('opt', 'Confirm: I’m part of this entry', () => setStatus({ status: 'partner', photoId: pickedId }));
+    c.disabled = !pickedId; g.append(c);
+    g.append(mkBtn('link', 'Cancel', () => { picking = false; pickedId = null; renderGate(); }));
+  };
+
+  if (status === 'none') {
+    g.append(h('p', 'Thanks, ' + myName + '. You don’t have an entry, so you can vote on any entry.', 'ok'));
+    if (picking) picker(); else g.append(mkBtn('link', 'Actually, I’m part of someone’s entry', () => { picking = true; renderGate(); }));
+    return;
+  }
+
+  // status === 'unknown': must choose before voting
+  g.append(h('h2', 'Hi ' + myName + '! Before you vote'));
+  err();
+  if (picking) { picker(); return; }
+  g.append(h('p', 'So that everyone gets the same chance, tell us which one you are.'));
+  g.append(mkBtn('opt', 'I’m adding an entry<small>Add your photo and title below. You can vote right after.</small>', () => $('addbox').scrollIntoView({ behavior: 'smooth' })));
+  g.append(mkBtn('opt', 'I’m part of someone else’s entry<small>For example, a couple where only one of you uploaded.</small>', () => { picking = true; renderGate(); }));
+  g.append(mkBtn('opt', 'I don’t have an entry<small>You can then vote on any entry.</small>', () => {
+    if (confirm('Confirm: you do not have an entry and you are not part of anyone else’s. This can’t be undone.')) setStatus({ status: 'none' });
+  }));
+}
+
 function render() {
+  const typing = !named && document.activeElement && document.activeElement.id === 'nameIn';
+  if (!typing) renderGate();                       // never wipe a name someone is typing
+  $('addbox').style.opacity = named ? '' : '.45';
+  $('addbox').style.pointerEvents = named ? '' : 'none';
   $('count').textContent = photos.length + (photos.length === 1 ? ' entry' : ' entries');
   $('votes').textContent = totalVotes + (totalVotes === 1 ? ' vote cast' : ' votes cast');
   const list = [...photos].sort((a, b) => b.ts - a.ts);
@@ -171,8 +266,11 @@ function render() {
     const t = document.createElement('div'); t.className = 't'; t.textContent = p.title;
     const a = document.createElement('div'); a.className = 'act';
     const b = document.createElement('button'); b.className = 'vote' + (p.voted ? ' on' : '');
-    b.textContent = p.mine ? 'Your entry' : (p.voted ? '★ You voted' : '☆ Vote');
-    if (p.mine) b.disabled = true;
+    if (p.mine) { b.textContent = 'Your entry'; b.disabled = true; }
+    else if (p.partner) { b.textContent = 'Your entry too'; b.disabled = true; }
+    else if (!named) { b.textContent = 'Enter your name above'; b.disabled = true; }
+    else if (status === 'unknown') { b.textContent = 'Choose above to vote'; b.disabled = true; }
+    else b.textContent = p.voted ? '★ You voted' : '☆ Vote';
     b.addEventListener('click', () => vote(p.id));
     a.append(b); d.append(img, t, a); $('list').append(d);
   });
@@ -184,7 +282,7 @@ async function load() {
     const j = await (await fetch('/api/photos?token=' + encodeURIComponent(token))).json();
     const s = JSON.stringify(j);
     if (s === sig) return;                 // nothing changed: leave the page alone (keeps scroll position)
-    sig = s; photos = j.photos; totalVotes = j.totalVotes; render();
+    sig = s; photos = j.photos; totalVotes = j.totalVotes; status = j.status; named = j.named; myName = j.name || ''; render();
   } catch (e) { /* retry on next poll */ }
 }
 load(); setInterval(load, 5000);

@@ -3,46 +3,111 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Photo Vote Admin</title>
+<title>Cookie Vote Admin</title>
 <style>
-:root { --bg:#f6f7f9; --card:#fff; --ink:#15181d; --muted:#667085; --line:#e3e6eb; --accent:#2b5fd9; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b21; --ink:#eef0f3; --muted:#98a2b3; --line:#2a2f38; --accent:#6c93f5; } }
+:root { --bg:#f6f7f9; --card:#fff; --ink:#15181d; --muted:#667085; --line:#e3e6eb; --accent:#2b5fd9; --warn:#fff4d6; --warnline:#e8b341; --bad:#d92d20; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b21; --ink:#eef0f3; --muted:#98a2b3; --line:#2a2f38; --accent:#6c93f5; --warn:#3a3114; --warnline:#b88a1a; } }
+* { box-sizing:border-box; }
 body { margin:0; padding:20px; background:var(--bg); color:var(--ink); font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
 h1 { margin:0 0 12px; font-size:22px; }
+h2 { margin:28px 0 10px; font-size:18px; }
 button { font:inherit; font-weight:600; border:0; border-radius:8px; padding:8px 14px; background:var(--accent); color:#fff; cursor:pointer; }
-button.del { background:#d92d20; }
-.top { display:flex; gap:12px; align-items:center; margin-bottom:16px; flex-wrap:wrap; }
-.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; }
+button.del { background:var(--bad); }
+button:disabled { opacity:.5; cursor:default; }
+select { font:inherit; padding:7px; border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--ink); max-width:100%; }
+.top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
 .card { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
 .card img { width:100%; display:block; }
-.r { padding:10px; display:flex; flex-direction:column; gap:8px; }
-.t { font-weight:600; overflow-wrap:anywhere; }
+.r { padding:10px; display:flex; flex-direction:column; gap:6px; }
+.t { font-weight:700; overflow-wrap:anywhere; }
+.m { color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:middle; font-size:15px; }
+th { color:var(--muted); font-weight:600; font-size:13px; }
+tr.review td { background:var(--warn); }
+.tag { display:inline-block; padding:2px 9px; border-radius:999px; font-size:13px; font-weight:700; border:1px solid var(--line); }
+.tag.none, .tag.unknown { border-color:var(--warnline); }
+.wrapx { overflow-x:auto; }
 #out { color:var(--muted); }
+.note { color:var(--muted); font-size:14px; margin:0 0 10px; }
 </style>
 </head>
 <body>
-<h1>Photo Vote Admin</h1>
+<h1>Cookie Vote Admin</h1>
 <div class="top"><button id="exp">Download all photos and results (zip)</button><span id="out"></span></div>
+
+<h2>Entries</h2>
 <div class="grid" id="grid"></div>
+
+<h2>Everyone who joined</h2>
+<p class="note">Highlighted rows said they have no entry or have not chosen yet. If you know someone is part of an entry, pick it and press Link. Linking blocks their vote on that entry and removes any vote they already gave it.</p>
+<div class="wrapx"><table id="people"><thead><tr><th>Name</th><th>Status</th><th>Entry</th><th>Votes given</th><th>Link to an entry</th></tr></thead><tbody></tbody></table></div>
+
 <script>
 const $ = id => document.getElementById(id);
 const KEY = new URLSearchParams(location.search).get('key') || '';
-const H = { 'x-admin-key': KEY };
-async function load() {
-  const photos = await (await fetch('/api/admin/photos', { headers: H })).json();
+const H = { 'x-admin-key': KEY, 'Content-Type': 'application/json' };
+const LABEL = { owner: 'Entered', partner: 'Part of an entry', none: 'Says no entry', unknown: 'Not chosen yet' };
+const ORDER = { none: 0, unknown: 1, partner: 2, owner: 3 };
+let sig = '', picks = {};   // picks: personId -> chosen entry id (kept across refreshes)
+
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt !== undefined) e.textContent = txt; return e; };
+
+async function link(personId, photoId, btn) {
+  btn.disabled = true;
+  const r = await fetch('/api/admin/link', { method: 'POST', headers: H, body: JSON.stringify({ personId, photoId }) });
+  if (!r.ok) { const j = await r.json().catch(() => ({})); alert(j.error || 'Link failed'); }
+  delete picks[personId]; sig = ''; load();
+}
+
+function render(d) {
+  const entries = d.entries, byTitle = id => (entries.find(e => e.id === id) || {});
   $('grid').innerHTML = '';
-  photos.sort((a, b) => b.votes - a.votes).forEach(p => {
-    const c = document.createElement('div'); c.className = 'card';
-    c.innerHTML = '<img alt=""><div class="r"><div class="t"></div><div class="m"></div><button class="del">Delete</button></div>';
-    c.querySelector('img').src = '/photos/' + p.id + '.jpg';
-    c.querySelector('.t').textContent = p.title;
-    c.querySelector('.m').textContent = p.votes + ' votes';
-    c.querySelector('.del').onclick = async () => {
+  [...entries].sort((a, b) => b.votes - a.votes).forEach(p => {
+    const c = el('div', 'card'), img = el('img'); img.src = '/photos/' + p.id + '.jpg'; img.alt = p.title;
+    const r = el('div', 'r');
+    const del = el('button', 'del', 'Delete');
+    del.onclick = async () => {
       if (!confirm('Delete "' + p.title + '"?')) return;
-      await fetch('/api/admin/photo/' + p.id, { method: 'DELETE', headers: H }); load();
+      await fetch('/api/admin/photo/' + p.id, { method: 'DELETE', headers: H }); sig = ''; load();
     };
-    $('grid').append(c);
+    r.append(el('div', 't', p.title),
+      el('div', 'm', p.votes + (p.votes === 1 ? ' vote' : ' votes')),
+      el('div', 'm', 'Entered by: ' + p.enteredBy),
+      el('div', 'm', 'Also on this entry: ' + (p.alsoOnEntry.length ? p.alsoOnEntry.map(x => x.name).join(', ') : 'nobody')),
+      del);
+    c.append(img, r); $('grid').append(c);
   });
+
+  const tb = $('people').querySelector('tbody'); tb.innerHTML = '';
+  [...d.people].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.name.localeCompare(b.name)).forEach(p => {
+    const tr = el('tr', (p.status === 'none' || p.status === 'unknown') ? 'review' : '');
+    const st = el('td'); st.append(el('span', 'tag ' + p.status, LABEL[p.status]));
+    const ctl = el('td');
+    if (p.status !== 'owner') {
+      const sel = el('select');
+      sel.append(new Option('Choose an entry...', ''));
+      entries.forEach(e => sel.append(new Option(e.title + ' (by ' + e.enteredBy + ')', e.id)));
+      sel.value = picks[p.personId] || (p.entryId || '');
+      const btn = el('button', '', 'Link'); btn.disabled = !sel.value || sel.value === p.entryId;
+      sel.addEventListener('change', () => { picks[p.personId] = sel.value; btn.disabled = !sel.value || sel.value === p.entryId; });
+      btn.onclick = () => link(p.personId, sel.value, btn);
+      ctl.append(sel, document.createTextNode(' '), btn);
+    } else ctl.append(el('span', 'm', '-'));
+    tr.append(el('td', '', p.name), st, el('td', '', p.entry || '-'), el('td', '', String(p.votesCast)), ctl);
+    tb.append(tr);
+  });
+}
+
+async function load() {
+  try {
+    const d = await (await fetch('/api/admin/overview', { headers: H })).json();
+    const s = JSON.stringify(d);
+    if (s === sig) return;
+    if (document.activeElement && document.activeElement.tagName === 'SELECT') return;   // do not disturb a choice in progress
+    sig = s; render(d);
+  } catch (e) { /* retry */ }
 }
 $('exp').onclick = async () => {
   $('out').textContent = 'Preparing...';
@@ -52,7 +117,7 @@ $('exp').onclick = async () => {
   const a = document.createElement('a'); a.href = url; a.download = 'photo-vote-results.zip'; a.click();
   $('out').textContent = 'Downloaded.';
 };
-load(); setInterval(load, 5000);
+load(); setInterval(load, 4000);
 </script>
 </body>
 </html>
