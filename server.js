@@ -45,6 +45,8 @@ function nameOf(token) { const s = db.people[token]; return s && s.name ? s.name
 function personId(token) { return crypto.createHash('sha256').update(token).digest('hex').slice(0, 12); }
 function tokenForPerson(id) { return Object.keys(db.people).find(t => personId(t) === id); }
 const MAX_NAME = 80;
+const VOTES_PER_PERSON = 3;
+function votesUsed(token) { return db.photos.filter(x => x.votes.includes(token)).length; }
 
 function save() {
   const tmp = DB_FILE + '.tmp';
@@ -90,6 +92,8 @@ function view(token) {
     status: statusOf(token).status,
     named: !!nameOf(token),
     name: nameOf(token),            // a person's own name, only ever sent back to that person
+    votesLeft: VOTES_PER_PERSON - votesUsed(token),
+    maxVotes: VOTES_PER_PERSON,
   };
 }
 
@@ -234,9 +238,12 @@ const server = http.createServer(async (req, res) => {
         return send(res, 403, { error: 'You cannot vote on your own entry.' });
       }
       const i = photo.votes.indexOf(body.token);
+      if (i < 0 && votesUsed(body.token) >= VOTES_PER_PERSON) {
+        return send(res, 403, { error: `You have used all ${VOTES_PER_PERSON} of your votes. Tap a vote you already gave to take it back first.` });
+      }
       if (i >= 0) photo.votes.splice(i, 1); else photo.votes.push(body.token);
       save();
-      return send(res, 200, { ok: true, voted: i < 0 });
+      return send(res, 200, { ok: true, voted: i < 0, votesLeft: VOTES_PER_PERSON - votesUsed(body.token) });
     }
 
     if (req.method === 'POST' && p === '/api/name') {
