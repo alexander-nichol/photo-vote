@@ -19,8 +19,32 @@ const MAX_PER_TOKEN = 10;
 const MAX_TOTAL = 300;
 
 fs.mkdirSync(PHOTOS, { recursive: true });
-let db = { photos: [] };
+let db = { photos: [], people: {} };
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); } catch (e) { /* fresh start */ }
+if (!db.people) db.people = {};
+
+// Who a device is, for voting fairness:
+//   owner   = uploaded an entry
+//   partner = said they are part of someone else's entry (photoId)
+//   none    = confirmed they have no entry
+//   unknown = has not chosen yet (cannot vote)
+function statusOf(token) {
+  if (!token) return { status: 'unknown' };
+  if (db.photos.some(x => x.owner === token)) return { status: 'owner' };
+  const s = db.people[token];
+  if (s && s.status === 'none') return { status: 'none' };
+  if (s && s.status === 'partner' && db.photos.some(x => x.id === s.photoId)) return { status: 'partner', photoId: s.photoId };
+  return { status: 'unknown' };
+}
+function isPartnerOf(token, photo) {
+  const s = db.people[token];
+  return !!(s && s.status === 'partner' && s.photoId === photo.id);
+}
+// Names are collected from everyone but only ever shown on the admin page.
+function nameOf(token) { const s = db.people[token]; return s && s.name ? s.name : ''; }
+function personId(token) { return crypto.createHash('sha256').update(token).digest('hex').slice(0, 12); }
+function tokenForPerson(id) { return Object.keys(db.people).find(t => personId(t) === id); }
+const MAX_NAME = 80;
 
 function save() {
   const tmp = DB_FILE + '.tmp';
@@ -60,14 +84,35 @@ function view(token) {
       ts: p.ts,
       voted: !!token && p.votes.includes(token),
       mine: !!token && p.owner === token,
+      partner: !!token && p.owner !== token && isPartnerOf(token, p),   // only ever tells a person about themselves
     })),
     totalVotes: db.photos.reduce((n, p) => n + p.votes.length, 0),
+    status: statusOf(token).status,
+    named: !!nameOf(token),
+    name: nameOf(token),            // a person's own name, only ever sent back to that person
   };
 }
 
-// Admin view includes per-photo counts.
-function adminView() {
-  return db.photos.map(p => ({ id: p.id, title: p.title, ts: p.ts, votes: p.votes.length }));
+// Admin view: per-entry counts, who entered it, who shares it, and everyone who joined.
+function adminOverview() {
+  const entries = db.photos.map(p => ({
+    id: p.id, title: p.title, ts: p.ts, votes: p.votes.length,
+    enteredBy: nameOf(p.owner) || '(no name)',
+    alsoOnEntry: Object.keys(db.people).filter(t => isPartnerOf(t, p)).map(t => ({ personId: personId(t), name: nameOf(t) || '(no name)' })),
+  }));
+  const titleOf = id => (db.photos.find(x => x.id === id) || {}).title || '';
+  const tokens = new Set([...Object.keys(db.people), ...db.photos.map(p => p.owner)]);
+  const people = [...tokens].map(t => {
+    const s = statusOf(t);
+    const owned = db.photos.filter(x => x.owner === t).map(x => x.title);
+    return {
+      personId: personId(t), name: nameOf(t) || '(no name)', status: s.status,
+      entry: s.status === 'owner' ? owned.join(', ') : (s.photoId ? titleOf(s.photoId) : ''),
+      entryId: s.photoId || null,
+      votesCast: db.photos.filter(x => x.votes.includes(t)).length,
+    };
+  });
+  return { entries, people };
 }
 
 function readBody(req, limit) {
@@ -120,12 +165,13 @@ function zip(files) {
 
 function exportZip() {
   const ranked = [...db.photos].sort((a, b) => b.votes.length - a.votes.length);
-  const rows = ['rank,votes,title,file,uploaded'];
+  const rows = ['rank,votes,title,entered_by,also_on_entry,file,uploaded'];
   const files = [];
   ranked.forEach((p, i) => {
     const file = `photos/${String(i + 1).padStart(2, '0')}_${p.id}.jpg`;
     files.push({ name: file, data: fs.readFileSync(path.join(PHOTOS, p.id + '.jpg')) });
-    rows.push([i + 1, p.votes.length, csvCell(p.title), csvCell(file), new Date(p.ts).toISOString()].join(','));
+    const also = Object.keys(db.people).filter(t => isPartnerOf(t, p)).map(t => nameOf(t) || '(no name)').join('; ');
+    rows.push([i + 1, p.votes.length, csvCell(p.title), csvCell(nameOf(p.owner) || '(no name)'), csvCell(also), csvCell(file), new Date(p.ts).toISOString()].join(','));
   });
   files.unshift({ name: 'results.csv', data: Buffer.from(rows.join('\n') + '\n') });
   return zip(files);
@@ -155,15 +201,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/photo') {
       const token = url.searchParams.get('token') || '';
       const title = (url.searchParams.get('title') || '').trim();
+      // Read the whole upload first, so a rejection is delivered cleanly instead of cutting the connection mid-upload.
+      let body;
+      try { body = await readBody(req, MAX_BYTES); } catch (e) { return send(res, 413, { error: 'Photo too large.' }); }
       if (token.length < 8) return send(res, 400, { error: 'missing token' });
+      if (!nameOf(token)) return send(res, 403, { error: 'Please enter your name first.' });
       if (!title) return send(res, 400, { error: 'Please enter a title.' });
       if (title.length > MAX_TITLE) return send(res, 400, { error: `Title must be ${MAX_TITLE} characters or fewer.` });
       if (db.photos.length >= MAX_TOTAL) return send(res, 429, { error: 'Photo limit reached.' });
       if (db.photos.filter(x => x.owner === token).length >= MAX_PER_TOKEN) {
         return send(res, 429, { error: `Limit of ${MAX_PER_TOKEN} photos per person reached.` });
       }
-      let body;
-      try { body = await readBody(req, MAX_BYTES); } catch (e) { return send(res, 413, { error: 'Photo too large.' }); }
       if (body.length < 4 || body[0] !== 0xFF || body[1] !== 0xD8 || body[2] !== 0xFF) {
         return send(res, 400, { error: 'Photo must be a JPEG.' });
       }
@@ -178,11 +226,53 @@ const server = http.createServer(async (req, res) => {
       const body = JSON.parse((await readBody(req, 4096)).toString() || '{}');
       const photo = db.photos.find(x => x.id === body.id);
       if (!photo || !body.token || String(body.token).length < 8) return send(res, 400, { error: 'bad request' });
-      if (photo.owner === body.token) return send(res, 403, { error: 'You cannot vote on your own photo.' });
+      if (!nameOf(body.token)) return send(res, 403, { error: 'Please enter your name first.' });
+      if (statusOf(body.token).status === 'unknown') {
+        return send(res, 403, { error: 'First tell us whether you have an entry (see the box at the top).' });
+      }
+      if (photo.owner === body.token || isPartnerOf(body.token, photo)) {
+        return send(res, 403, { error: 'You cannot vote on your own entry.' });
+      }
       const i = photo.votes.indexOf(body.token);
       if (i >= 0) photo.votes.splice(i, 1); else photo.votes.push(body.token);
       save();
       return send(res, 200, { ok: true, voted: i < 0 });
+    }
+
+    if (req.method === 'POST' && p === '/api/name') {
+      const body = JSON.parse((await readBody(req, 4096)).toString() || '{}');
+      const token = String(body.token || '');
+      const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+      if (token.length < 8) return send(res, 400, { error: 'bad request' });
+      if (!name) return send(res, 400, { error: 'Please enter your name.' });
+      if (name.length > MAX_NAME) return send(res, 400, { error: `Name must be ${MAX_NAME} characters or fewer.` });
+      if (nameOf(token)) return send(res, 409, { error: 'Your name is already saved.' });
+      db.people[token] = { ...db.people[token], name };
+      save();
+      return send(res, 200, { ok: true });
+    }
+
+    if (req.method === 'POST' && p === '/api/status') {
+      const body = JSON.parse((await readBody(req, 4096)).toString() || '{}');
+      const token = String(body.token || '');
+      if (token.length < 8) return send(res, 400, { error: 'bad request' });
+      if (!nameOf(token)) return send(res, 403, { error: 'Please enter your name first.' });
+      const cur = statusOf(token);
+      if (cur.status === 'owner') return send(res, 400, { error: 'You already have an entry.' });
+      if (body.status === 'none') {
+        if (cur.status !== 'unknown') return send(res, 409, { error: 'Your choice is already set.' });
+        db.people[token] = { ...db.people[token], status: 'none' };
+      } else if (body.status === 'partner') {
+        const photo = db.photos.find(x => x.id === body.photoId);
+        if (!photo) return send(res, 404, { error: 'That entry no longer exists.' });
+        if (cur.status === 'partner') return send(res, 409, { error: 'Your choice is already set.' });
+        db.people[token] = { ...db.people[token], status: 'partner', photoId: photo.id };
+        photo.votes = photo.votes.filter(t => t !== token);   // any earlier vote on your own entry is removed
+      } else {
+        return send(res, 400, { error: 'bad request' });
+      }
+      save();
+      return send(res, 200, { ok: true, status: statusOf(token).status });
     }
 
     if (p.startsWith('/api/admin/')) {
@@ -196,8 +286,21 @@ const server = http.createServer(async (req, res) => {
         save();
         return send(res, 200, { ok: true });
       }
-      if (req.method === 'GET' && p === '/api/admin/photos') {
-        return send(res, 200, adminView());
+      if (req.method === 'GET' && p === '/api/admin/overview') {
+        return send(res, 200, adminOverview());
+      }
+      if (req.method === 'POST' && p === '/api/admin/link') {
+        // Admin fixes a wrong choice: tie a person to an entry (their vote on it, if any, is removed).
+        const body = JSON.parse((await readBody(req, 4096)).toString() || '{}');
+        const token = tokenForPerson(String(body.personId || ''));
+        const photo = db.photos.find(x => x.id === body.photoId);
+        if (!token) return send(res, 404, { error: 'person not found' });
+        if (!photo) return send(res, 404, { error: 'entry not found' });
+        if (db.photos.some(x => x.owner === token)) return send(res, 400, { error: 'That person has their own entry.' });
+        db.people[token] = { ...db.people[token], status: 'partner', photoId: photo.id };
+        photo.votes = photo.votes.filter(t => t !== token);
+        save();
+        return send(res, 200, { ok: true });
       }
       if (req.method === 'GET' && p === '/api/admin/export.zip') {
         const z = exportZip();
